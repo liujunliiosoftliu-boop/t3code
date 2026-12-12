@@ -3848,12 +3848,13 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         },
       });
 
+      const opencode = ProviderDriverKind.make("opencode");
       const providerTurn = {
         id: providerTurnId,
         providerThreadId,
         nodeId,
         runAttemptId: null,
-        nativeTurnRef: null,
+        nativeTurnRef: { driver: opencode, nativeId: "prompt", strength: "weak" as const },
         ordinal: 1,
         status: "running" as const,
         startedAt: now,
@@ -3864,7 +3865,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         type: "provider-turn.updated",
         threadId,
         nodeId,
-        driver,
+        driver: opencode,
         occurredAt: now,
         payload: { ...providerTurn, tokenUsage: initialUsage },
       });
@@ -3873,7 +3874,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         type: "provider-turn.updated",
         threadId,
         nodeId,
-        driver,
+        driver: opencode,
         occurredAt: now,
         payload: { ...providerTurn, status: "completed", completedAt: now },
       });
@@ -3887,7 +3888,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         type: "provider-turn.updated",
         threadId,
         nodeId,
-        driver,
+        driver: opencode,
         occurredAt: now,
         payload: {
           ...providerTurn,
@@ -3899,6 +3900,28 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
 
       const replaced = yield* projectionStore.getThreadProjection(threadId);
       assert.deepEqual(replaced.providerTurns[0]?.tokenUsage, replacementUsage);
+
+      // OpenCode compacted after the last step, so the final report has no current context size.
+      yield* projectionStore.apply({
+        id: EventId.make("event:provider-usage-reload:compacted"),
+        type: "provider-turn.updated",
+        threadId,
+        nodeId,
+        driver: opencode,
+        occurredAt: now,
+        payload: {
+          ...providerTurn,
+          status: "completed",
+          completedAt: now,
+          turnTokenUsage: {
+            usageScope: "main_agent",
+            usageStatus: "unavailable",
+            hasSubagents: false,
+          },
+        },
+      });
+      const compacted = yield* projectionStore.getThreadProjection(threadId);
+      assert.isUndefined(compacted.providerTurns[0]?.tokenUsage);
     }),
   );
 
@@ -5255,6 +5278,75 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         WHERE thread_id = ${threadId}
       `;
       yield* setNewestTurnType("user_message");
+      // Turn-fold candidate discovery must seek ordinal >= workStart, not walk the whole thread.
+      yield* sql`
+        UPDATE orchestration_v2_projection_turn_items
+        SET type = 'user_message',
+          payload_json = json_set(
+            payload_json,
+            '$.type', 'user_message',
+            '$.createdBy', 'user',
+            '$.creationSource', 'web',
+            '$.inputIntent', 'turn_start',
+            '$.messageId', turn_item_id,
+            '$.text', 'Turn ' || ordinal,
+            '$.attachments', json('[]')
+          )
+        WHERE thread_id = ${threadId} AND ordinal IN (800, 900)
+      `;
+      const turnFoldStatements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+      yield* projectionStore
+        .getThreadSnapshotWindow(threadId, {
+          rowLimit: sqlPageLimit,
+          userTurnLimit: 1,
+          deferWork: "turn",
+        })
+        .pipe(
+          Effect.provideService(Statement.CurrentTransformer, (statement) => {
+            turnFoldStatements.push(statement.compile());
+            return Effect.succeed(statement);
+          }),
+        );
+      {
+        const candidateQuery = turnFoldStatements.find(([query]) =>
+          query.includes("candidate_runs AS"),
+        );
+        assert.isDefined(candidateQuery);
+        const turnFoldPath = "file:/thread-window-turn-fold-steps?vfs=memdb";
+        using copy = new NodeSqlite.DatabaseSync(turnFoldPath);
+        yield* sql`VACUUM INTO ${turnFoldPath}`;
+        const [query, params] = candidateQuery!;
+        // No ANALYZE: startup deletes sqlite_stat1, and only the stat-less plan walked every row.
+        const plan = copy
+          .prepare(`EXPLAIN QUERY PLAN ${query}`)
+          .all(...(params as ReadonlyArray<NodeSqlite.SQLInputValue>))
+          .map((row) => String(row.detail));
+        assert.isTrue(
+          plan.some((detail) => detail.includes("turn_items_thread_ordinal_idx")),
+          plan.join("\n"),
+        );
+        const candidateSteps = () => {
+          const statement = copy.prepare(query);
+          statement.all(...(params as ReadonlyArray<NodeSqlite.SQLInputValue>));
+          return statement.stat("vmStep");
+        };
+        const fullSteps = candidateSteps();
+        assert.isAbove(fullSteps, 0);
+        copy.exec(
+          "DELETE FROM orchestration_v2_projection_turn_items WHERE ordinal BETWEEN 2 AND 799",
+        );
+        assert.isAtMost(fullSteps, candidateSteps() * 1.1);
+      }
+      yield* sql`
+        UPDATE orchestration_v2_projection_turn_items
+        SET type = 'command_execution',
+          payload_json = json_remove(
+            json_set(payload_json, '$.type', 'command_execution'),
+            '$.inputIntent',
+            '$.createdBy'
+          )
+        WHERE thread_id = ${threadId} AND ordinal IN (800, 900)
+      `;
 
       const tiedIds = [
         TurnItemId.make("turn-item:bounded-sql-history:tie:b"),

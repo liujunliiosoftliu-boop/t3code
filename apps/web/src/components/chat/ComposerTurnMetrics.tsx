@@ -1,8 +1,16 @@
+import { RegistryContext } from "@effect/atom-react";
+import { secondTick, toServerClock } from "@t3tools/client-runtime/clock";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
-import { latestProviderTurnForAttempt } from "@t3tools/contracts";
+import {
+  latestProviderTurnForAttempt,
+  type OrchestrationV2TurnItem,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { useGT } from "gt-react";
 import { GaugeIcon, TimerIcon } from "lucide-react";
+import { useContext, useSyncExternalStore } from "react";
+import { environmentThreadDetails } from "../../state/threads";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 export function turnMetrics(projection: ThreadStructure) {
@@ -24,21 +32,69 @@ export function turnMetrics(projection: ThreadStructure) {
     const time = DateTime.toEpochMillis(item.startedAt);
     if (time >= started) first = Math.min(first, time);
   }
-  const output =
-    turn.turnTokenUsage?.usageStatus === "complete" ? turn.turnTokenUsage.outputTokens : undefined;
-  const elapsed = turn.completedAt
-    ? (DateTime.toEpochMillis(turn.completedAt) - started) / 1000
-    : 0;
+  const completed = turn.completedAt ?? run.completedAt;
   return {
-    tps: output !== undefined && output > 0 && elapsed > 0 ? output / elapsed : null,
+    turnId: turn.id,
+    started,
+    completed: completed ? DateTime.toEpochMillis(completed) : null,
+    running: turn.status === "running" && !completed,
+    output: turn.turnTokenUsage?.outputTokens ?? turn.tokenUsage?.outputTokens ?? 0,
+    estimated:
+      turn.turnTokenUsage?.outputTokens === undefined ||
+      (turn.status !== "running" && turn.turnTokenUsage.usageStatus !== "complete"),
     firstSeconds: Number.isFinite(first) ? (first - started) / 1000 : null,
   };
 }
 
+type Metrics = NonNullable<ReturnType<typeof turnMetrics>>;
+
+function estimateOutput(items: readonly OrchestrationV2TurnItem[], turnId: Metrics["turnId"]) {
+  let bytes = 0;
+  const encoder = new TextEncoder();
+  for (const item of items) {
+    if (item.providerTurnId !== turnId) continue;
+    // Count generated arguments, never the command's stdout or a tool's response.
+    if (item.type === "assistant_message" || item.type === "reasoning") {
+      bytes += encoder.encode(item.text).length;
+    } else if (item.type === "command_execution") {
+      bytes += encoder.encode(item.input).length;
+    } else if (item.type === "dynamic_tool") {
+      bytes += encoder.encode(item.toolName ?? "").length;
+      bytes += encoder.encode(JSON.stringify(item.input)).length;
+    }
+  }
+  return Math.ceil(bytes / 4);
+}
+
+function rateText(metrics: Metrics, end: number | null, output = metrics.output) {
+  if (end === null || end <= metrics.started || output <= 0) return "–";
+  const rate = (output * 1000) / (end - metrics.started);
+  return `${metrics.estimated || !metrics.output ? "≈" : ""}${rate.toFixed(1)}`;
+}
+
+function LiveRate({ metrics, threadRef }: { metrics: Metrics; threadRef: ScopedThreadRef }) {
+  const registry = useContext(RegistryContext);
+  // The composer subscribes only to structural updates. Sample streamed text at most
+  // once per clock tick while waiting for the provider's first nonzero counter.
+  const read = () => {
+    const now = toServerClock(threadRef.environmentId, secondTick.getSnapshot());
+    const output =
+      metrics.output ||
+      estimateOutput(
+        registry.get(environmentThreadDetails.threadAtom(threadRef))?.projection.turnItems ?? [],
+        metrics.turnId,
+      );
+    return rateText(metrics, now, output);
+  };
+  return useSyncExternalStore(secondTick.subscribe, read, read);
+}
+
 export function ComposerTurnMetrics({
   metrics,
+  threadRef,
 }: {
-  metrics: NonNullable<ReturnType<typeof turnMetrics>>;
+  metrics: Metrics;
+  threadRef: ScopedThreadRef;
 }) {
   const gt = useGT();
   const rate = gt`Average output tokens per second, including tool time`;
@@ -48,7 +104,11 @@ export function ComposerTurnMetrics({
       <Tooltip>
         <TooltipTrigger render={<span className="inline-flex items-center gap-1" />}>
           <GaugeIcon aria-label={rate} className="size-3.5" />
-          {metrics.tps?.toFixed(1) ?? "–"}
+          {metrics.running ? (
+            <LiveRate metrics={metrics} threadRef={threadRef} />
+          ) : (
+            rateText(metrics, metrics.completed)
+          )}
         </TooltipTrigger>
         <TooltipPopup>{rate}</TooltipPopup>
       </Tooltip>

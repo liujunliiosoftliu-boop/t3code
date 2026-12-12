@@ -54,6 +54,11 @@
     ["organization"],
     " n’autorise pas les commandes de disposition des worktrees des projets."
   ],
+  "7f077a6f7a5a8548": [
+    "Prépare le contexte pendant que l’agent travaille avec ",
+    ["providers"],
+    ". Lors des tests avec Codex, les pauses sont passées de 7 à 8 secondes à environ 20 ms. Codex nécessite la compaction à distance v2 et applique les changements au tour suivant."
+  ],
   "5d32a2f2dc3fa825": "Utiliser la valeur par défaut",
   "9166fb07e13f1ba7": "À votre retour",
   "6df173423afc9e8e": "Avant l’expiration du cache (bêta)",
@@ -8437,6 +8442,7 @@
   "0f1b6a056664b5d9": "Impossible d’ouvrir le chemin",
   "6a3e1703658aff72": "Impossible d’initialiser libghostty-vt",
   "8b9207fb5f694c45": [["message"], ". Fermez et rouvrez le terminal pour réessayer."],
+  "75564189a4660dd1": "Rechercher dans le terminal",
   "7ddf4a6c388df5f9": "Unique",
   "8439849a7c713585": "Empilés",
   "bceed73aed25e9b6": "Côte à côte",
@@ -15939,6 +15945,10 @@
   "fd10d26cf062a1f3": "Créer un lien",
   "1565dfce5dec4b82": "Créer un lien d’appairage",
   "b40e476b23c85e10": "Générez un lien à usage unique qu’un autre appareil peut utiliser pour s’appairer avec ce backend en tant que client autorisé.",
+  "9111aa3b3743b9b5": "Nombre moyen de tokens de sortie par seconde, temps des outils compris",
+  "6fc3fa6798722547": "Délai estimé avant le premier token de raisonnement ou de réponse",
+  "65544b995ecf834f": "Identifiant utilisateur pour le jumelage",
+  "c11bdb8c12bb4cbf": "Utilisez le même identifiant pour partager vos conversations entre appareils. Utilisez des lettres, des chiffres, des points, des tirets bas ou des traits d’union.",
   "f9688fef8cc2ff10": "Libellé du client (facultatif)",
   "f65d50129cd76fd7": "Limitez ce que le client appairé peut faire.",
   "4e3d361728cb9b37": "Lecture seule",
@@ -17535,6 +17545,7 @@
   "bb45f1f3e73b1a88": "Mixte",
   "1fdf38562bbcf86e": "Affiche un prochain message suggéré dans la zone de saisie vide après un tour Claude ou Codex. Tab l’utilise. Chaque suggestion est une requête en cache supplémentaire sur votre forfait. Nécessite Codex 0.165+. Les fils Claude se mettent à jour au redémarrage.",
   "ab8c13ed56c1c28b": "Suggérer le prochain prompt",
+  "bfe8496c33b2169d": "Compactage en arrière-plan",
   "4674823505f89562": "Les agents accèdent aux serveurs MCP HTTP via T3 Code, qui s'y connecte et garde la connexion hors de la configuration de l'agent. Les serveurs connectés ailleurs se reconnectent ici. Les fils ouverts basculent au redémarrage de leur agent.",
   "889c35cc22f62748": "Passerelle MCP",
   "a9a30551ce8c448f": "Hôtes d’appareils Simlock",
@@ -21177,7 +21188,9 @@
   "5100b41c18d510a4": "bêta associer une autre machine vps pair agents y travaillent déléguer",
   "250a9fc4b7e8bbda": "bêta workflow exécutions durables automatisation étapes planification webhook dossier",
   "ad9c3407cab83d7a": "workflow historique rétention supprimer anciennes exécutions ignorées webhook history retention skipped runs",
-  "7e4e0b984dd8e00d": "bêta tab autocomplétion prédire prochain message claude codex texte fantôme",
+  "5866939274990e6c": "bêta compacter compactage contexte fenêtre de contexte résumer pause codex pi opencode",
+  "d2f2aa0fd4e21fc9": "tab complete autocomplétion complétion prédire prochain prompt message claude codex texte fantôme",
+  "c6fcc247fc1ddb08": "Réinitialiser la suggestion du prochain prompt à la valeur par défaut",
   "68cb5aca87d53d1d": "bêta mcp serveur passerelle gateway connexion oauth jeton claude codex connecteur proxy",
   "6c09c8eca7fa5da8": "Hôtes d’appareils Simlock (alpha)",
   "f64cfb78d6194173": "bêta alpha simlock callstack simulateur émulateur ios android pool bail passerelle",
@@ -23282,5 +23295,11 @@
   "56a3cb02e961194c": "Aucun sous-agent pour le moment",
   "1108860eb12b1a2c": "Ouvrir proactivement les panneaux des sous-agents, des pull requests et des modifications",
   "5343a6d5a58c9fee": "Ouvre d’abord les sous-agents actifs et les pull requests associées. Sinon, ouvre Modifications pour des changements touchant au moins 3 fichiers ou 50 lignes.",
-  "03f05e395eb0ecad": "proactif ouvrir automatiquement sous-agents agents diff pull request pr panneau de droite agent fin"
+  "03f05e395eb0ecad": "proactif ouvrir automatiquement sous-agents agents diff pull request pr panneau de droite agent fin",
+  "00965e5fc25107db": ["Interrompre (", ["shortcut"], ")"],
+  "d01cbbcbbb3545c6": "Monter",
+  "020d18c320e5dd3f": "Descendre",
+  "f706aecb14cff5d5": ["Entrée : ", ["tokens"], ", ", ["cached"], " en cache"],
+  "4dfea773d58f15a8": ["Entrée : ", ["tokens"]],
+  "a9de1f058a7e1f55": ["Sortie : ", ["tokens"]]
 }

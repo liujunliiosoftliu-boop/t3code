@@ -328,10 +328,16 @@ export function resolveChatShortcutCommand(
     return primaryCommand;
   }
 
-  const activeCommand = resolveShortcutCommand(event, activeKeybindings, options);
-  return activeCommand !== null && projectScriptIdFromCommand(activeCommand) !== null
-    ? activeCommand
-    : null;
+  const activeCommand = resolveShortcutCommand(event, activeKeybindings, {
+    ...options,
+    matchCommand: (command) =>
+      projectScriptIdFromCommand(command) !== null && (options?.matchCommand?.(command) ?? true),
+  });
+  if (activeCommand === null || projectScriptIdFromCommand(activeCommand) === null) return null;
+  // An app shortcut the caller ignores must still shadow a script bound to the same keys.
+  const { matchCommand: _, ...unfiltered } = options ?? {};
+  const shadow = primaryCommand ?? resolveShortcutCommand(event, primaryKeybindings, unfiltered);
+  return shadow !== null && projectScriptIdFromCommand(shadow) === null ? shadow : activeCommand;
 }
 
 export function formatShortcutKeyLabel(key: string): string {
@@ -586,6 +592,18 @@ export function isTerminalClearShortcut(
     !event.altKey &&
     !event.shiftKey
   );
+}
+
+/** Cmd+F on macOS. Elsewhere Ctrl+Shift+F, like the terminal's copy and select all, so Ctrl+F still reaches the shell. */
+export function isTerminalFindShortcut(
+  event: ShortcutEventLike,
+  platform = navigator.platform,
+): boolean {
+  if (event.type !== undefined && event.type !== "keydown") return false;
+  if (normalizeEventKey(event.key) !== "f" || event.altKey) return false;
+  return isMacPlatform(platform)
+    ? event.metaKey && !event.ctrlKey && !event.shiftKey
+    : event.ctrlKey && event.shiftKey && !event.metaKey;
 }
 
 export function terminalDeleteShortcutData(

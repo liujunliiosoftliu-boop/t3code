@@ -96,7 +96,10 @@ import {
   ProjectId,
   ProviderInstanceId,
 } from "@t3tools/contracts";
-import { createOrchestrationV2TurnItemVisibility } from "@t3tools/shared/orchestrationV2Timeline";
+import {
+  createOrchestrationV2TurnItemVisibility,
+  withPreviousProviderTurnUsage,
+} from "@t3tools/shared/orchestrationV2Timeline";
 import {
   deriveBlockedOnThreadWait,
   derivePendingBackgroundWork,
@@ -1136,19 +1139,6 @@ function attributePendingBackgroundTasks(
   };
 }
 
-function upsertProviderTurn(
-  turns: ReadonlyArray<OrchestrationV2ProviderTurn>,
-  next: OrchestrationV2ProviderTurn,
-): Array<OrchestrationV2ProviderTurn> {
-  const current = turns.find((turn) => turn.id === next.id);
-  return upsertById(turns, {
-    ...next,
-    ...((next.tokenUsage ?? current?.tokenUsage) === undefined
-      ? {}
-      : { tokenUsage: next.tokenUsage ?? current?.tokenUsage }),
-  });
-}
-
 function preserveRunRecordedFields(
   current: OrchestrationV2Run | undefined,
   next: OrchestrationV2Run,
@@ -1361,7 +1351,10 @@ export function applyToProjection(
     case "provider-turn.updated":
       return {
         ...base,
-        providerTurns: upsertProviderTurn(base.providerTurns, event.payload),
+        providerTurns: upsertById(
+          base.providerTurns,
+          withPreviousProviderTurnUsage(base.providerTurns, event.payload),
+        ),
       };
     case "runtime-request.updated":
       return {
@@ -3365,10 +3358,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               const providerTurn =
                 existing === undefined
                   ? event.payload
-                  : upsertProviderTurn(
+                  : withPreviousProviderTurnUsage(
                       [yield* decodeProviderTurnPayload(existing.payload_json)],
                       event.payload,
-                    )[0]!;
+                    );
               const payloadJson = yield* encodeProviderTurnPayload(providerTurn);
               const payload = parseEncodedPayload(payloadJson);
               yield* sql`
@@ -4085,10 +4078,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       if (deferTurnEnabled && !longTurn && boundary.latest !== null && window.rowLimit !== 0) {
         const candidateRuns = yield* sql<{ readonly run_id: string }>`
           ${eligible}, candidate_runs AS (
-            SELECT DISTINCT run_id
+            -- Unary plus keeps SQLite off the (thread_id, run_id) index for DISTINCT so it
+            -- seeks ordinal >= workStart instead of scanning the whole thread.
+            SELECT DISTINCT +run_id AS run_id
             FROM eligible
             WHERE ordinal >= ${workStart}
-              AND run_id IS NOT NULL
+              AND +run_id IS NOT NULL
               AND run_status = 'completed'
           )
           SELECT candidate.run_id

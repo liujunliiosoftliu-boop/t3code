@@ -269,6 +269,21 @@ describe("GhosttyTerminalSurface visibility", () => {
     vi.restoreAllMocks();
   });
 
+  it("finds wide characters in scrollback and selects the requested occurrence", async () => {
+    const harness = createHarness();
+    const surface = await harness.create({ beforeKey: () => true });
+    surface.write("  中文A中文B\r\n" + "line\r\n".repeat(30) + "中文C");
+    const matches = surface.findMatches("中文");
+    expect(matches).toHaveLength(3);
+    expect(matches[1]).toEqual({ row: matches[0]!.row, index: 1 });
+    surface.revealMatch(matches[1]!, "中文");
+    expect(surface.getSelection()).toBe("中文");
+    expect(surface.findMatches("missing")).toEqual([]);
+    expect(surface.getSelection()).toBe("中文");
+    surface.clearSelection();
+    expect(surface.hasSelection()).toBe(false);
+  });
+
   it("preserves shell Ctrl+A and ordinary application navigation", async () => {
     vi.stubGlobal("navigator", { platform: "Linux x86_64" });
     const harness = createHarness();
