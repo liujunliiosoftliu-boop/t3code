@@ -245,6 +245,7 @@ import {
   ComposerQueuedAttachmentRow,
   ComposerRestingImagePreviews,
 } from "./ComposerAttachmentStrip";
+import { ComposerTurnMetrics, type turnMetrics } from "./ComposerTurnMetrics";
 import { CollapsedComposerStopAction, ComposerPrimaryActions } from "./ComposerPrimaryActions";
 import { ComposerFooterPrimaryActions } from "./ComposerFooterControls";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
@@ -451,6 +452,7 @@ export interface ChatComposerProps {
   activeThreadId: ThreadId | null;
   activeThread: Thread | undefined;
   activeThreadRuns: ReadonlyArray<OrchestrationV2Run>;
+  metrics?: ReturnType<typeof turnMetrics>;
   readPromptHistory: () => ComposerPromptHistory;
   forceExpandedOnMobile: boolean;
   projectSelectionRequired: boolean;
@@ -639,6 +641,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     activeThreadId,
     activeThread,
     activeThreadRuns,
+    metrics,
     readPromptHistory,
     forceExpandedOnMobile,
     projectSelectionRequired,
@@ -4627,7 +4630,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               <div
                 data-chat-composer-footer="true"
                 className={cn(
-                  "flex min-w-0 flex-nowrap items-center overflow-visible px-2 pb-2",
+                  "@container/turn flex min-w-0 flex-nowrap items-center overflow-visible px-2 pb-2",
                   pendingUserInputs.length > 0 && "pt-2",
                   showMobilePendingAnswerActions &&
                     speechInput.state.phase === "idle" &&
@@ -4636,6 +4639,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               >
                 {composerAttachButton && !dictationTakesFooter ? (
                   <div className="me-2">{composerAttachButton}</div>
+                ) : null}
+                {metrics && !dictationTakesFooter && !showMobilePendingAnswerActions ? (
+                  <ComposerTurnMetrics metrics={metrics} />
                 ) : null}
                 <div
                   data-chat-composer-actions="right"

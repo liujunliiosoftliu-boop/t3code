@@ -1,5 +1,6 @@
 import {
   AuthStandardClientScopes,
+  AuthSessionId,
   EnvironmentId,
   managedCapabilityDenial,
   type ManagedPolicySummary,
@@ -85,7 +86,20 @@ describe("AuthorizedClientsHeaderAction", () => {
       <AuthorizedClientsHeaderAction
         environmentId={localId}
         onPairingLinkCreated={() => {}}
-        clientSessions={null}
+        clientSessions={[
+          {
+            sessionId: AuthSessionId.make("desktop"),
+            subject: "desktop-bootstrap",
+            scopes: AuthStandardClientScopes,
+            method: "bearer-access-token",
+            current: true,
+            connected: true,
+            client: { deviceType: "desktop" },
+            issuedAt: "2026-01-01T00:00:00Z",
+            expiresAt: "2027-01-01T00:00:00Z",
+            lastConnectedAt: null,
+          },
+        ]}
         isRevokingOtherClients={false}
         onRevokeOtherClients={() => {}}
         delegatableScopes={[...AuthStandardClientScopes]}
@@ -93,12 +107,20 @@ describe("AuthorizedClientsHeaderAction", () => {
     );
     await screen.getByRole("button", { name: "Create link" }).click();
     const label = screen.getByPlaceholder("e.g. Living room iPad");
-    await expect.element(label).toHaveFocus();
+    const user = screen.getByRole("combobox", { name: /Pairing user ID/ });
+    await user.fill("bad id");
+    await label.click();
+    await userEvent.keyboard("{Enter}");
+    expect(state.createPairingCredential).not.toHaveBeenCalled();
+    await user.fill("张三");
+    await label.click();
     await userEvent.keyboard("iPad{Enter}");
 
     await vi.waitFor(() => expect(state.createPairingCredential).toHaveBeenCalledTimes(1));
     expect(state.createPairingCredential).toHaveBeenCalledWith(
-      expect.objectContaining({ input: expect.objectContaining({ label: "iPad" }) }),
+      expect.objectContaining({
+        input: expect.objectContaining({ userId: "张三", label: "iPad" }),
+      }),
     );
   });
 });

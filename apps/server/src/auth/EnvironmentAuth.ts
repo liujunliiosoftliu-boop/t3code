@@ -11,6 +11,8 @@ import {
   type AuthClientSession,
   type AuthConnectDevice,
   type AuthCreatePairingCredentialInput,
+  pairedUserId,
+  pairedUserPrefix,
   type AuthEnvironmentScope,
   type AuthPairingLink,
   type AuthPairingCredentialResult,
@@ -1203,7 +1205,8 @@ export const make = Effect.gen(function* () {
               const renewable =
                 input?.proofKeyThumbprint !== undefined &&
                 grant.method === "one-time-token" &&
-                grant.subject === PAIRING_LINK_SUBJECT;
+                (grant.subject === PAIRING_LINK_SUBJECT ||
+                  pairedUserId(grant.subject) !== undefined);
               const issue = sessions
                 .issue({
                   method: input?.proofKeyThumbprint ? "dpop-access-token" : "bearer-access-token",
@@ -1470,7 +1473,9 @@ export const make = Effect.gen(function* () {
       subject:
         input?.purpose === "peer-link" && input.access
           ? `${PEER_LINK_PAIRING_SUBJECT_PREFIX}${input.access}`
-          : "one-time-token",
+          : input?.purpose !== "peer-link" && input?.userId && !input.access
+            ? pairedUserPrefix + input.userId
+            : "one-time-token",
       ...(input?.label ? { label: input.label } : {}),
       ...(input?.access && input.purpose !== "peer-link" ? { mcpApproval: input.access } : {}),
     }).pipe(
@@ -1874,6 +1879,7 @@ const revokePairedClientsThePolicyDisallows = Effect.fn(
   const sessions = (yield* stores.sessions.listActive()).filter(
     (session) =>
       disallowed.has(session.subject) ||
+      (!remoteAllowed && pairedUserId(session.subject) !== undefined) ||
       // The startup link also pairs browsers on this machine; only a device elsewhere goes.
       (!remoteAllowed &&
         session.subject === INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT &&
@@ -1883,6 +1889,7 @@ const revokePairedClientsThePolicyDisallows = Effect.fn(
   const links = (yield* stores.pairingLinks.listActive()).filter(
     (link) =>
       disallowed.has(link.subject) ||
+      (!remoteAllowed && pairedUserId(link.subject) !== undefined) ||
       // Approval codes let an agent elsewhere sign in, as plain codes do.
       (!remoteAllowed && link.subject.startsWith(MCP_APPROVAL_SUBJECT_PREFIX)),
   );

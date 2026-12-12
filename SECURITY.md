@@ -23,6 +23,10 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
 
 ## Principals
 
+Pairing user IDs separate conversation history in the application. Projects,
+files, terminals and provider accounts remain shared. Only give execution
+access to people you trust with the host's files, including its database.
+
 | Principal                                                                                        | How it gets in                                                           | What it may do                                                                                                                                                                                                           |
 | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Anyone who reaches the port                                                                      | Network                                                                  | Read the environment descriptor, pair with a valid one-time credential, run OAuth flows. Nothing else.                                                                                                                   |

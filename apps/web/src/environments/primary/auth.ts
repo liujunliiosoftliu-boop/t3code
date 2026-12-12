@@ -313,9 +313,14 @@ function isTransportError(error: unknown): boolean {
   return HttpClientError.isHttpClientError(error) && error.reason._tag === "TransportError";
 }
 
+// Two pairings to the same origin can see different histories. Keep this tab's
+// cache keys tied to the session that admitted it, even if another tab pairs.
+export let browserCacheSession: AuthSessionId | undefined;
+
 async function bootstrapServerAuth(urlCredential: string | null): Promise<ServerAuthGateState> {
   const currentSession = await fetchSessionState();
   if (currentSession.authenticated && !urlCredential) {
+    browserCacheSession = currentSession.sessionId;
     return { status: "authenticated" };
   }
 
@@ -329,7 +334,7 @@ async function bootstrapServerAuth(urlCredential: string | null): Promise<Server
 
   try {
     await exchangeBootstrapCredential(bootstrapCredential);
-    await waitForAuthenticatedSessionAfterBootstrap();
+    browserCacheSession = (await waitForAuthenticatedSessionAfterBootstrap()).sessionId;
     return { status: "authenticated" };
   } catch (error) {
     return {
@@ -350,7 +355,7 @@ export async function submitServerAuthCredential(credential: string): Promise<vo
 
   resolvedAuthenticatedGateState = null;
   await exchangeBootstrapCredential(trimmedCredential);
-  await waitForAuthenticatedSessionAfterBootstrap();
+  browserCacheSession = (await waitForAuthenticatedSessionAfterBootstrap()).sessionId;
   resolvedAuthenticatedGateState = { status: "authenticated" };
   bootstrapPromise = null;
   explicitPairingRequested = false;

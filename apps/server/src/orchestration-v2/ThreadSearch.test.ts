@@ -24,6 +24,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ThreadOwner from "../auth/ThreadOwner.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ThreadSearch from "./ThreadSearch.ts";
 
@@ -65,6 +66,7 @@ const thread = (
   threadId: ThreadId,
   projectId: ProjectId,
   overrides: {
+    readonly owner?: string;
     readonly archivedAt?: DateTime.Utc;
     readonly deletedAt?: DateTime.Utc;
     readonly subagentOf?: ThreadId;
@@ -85,6 +87,7 @@ const thread = (
 ): OrchestrationV2DomainEvent => ({
   id: EventId.make(`created:${threadId}`),
   type: "thread.created",
+  ...(overrides.owner === undefined ? {} : { ownerUserId: overrides.owner }),
   threadId,
   providerInstanceId,
   occurredAt: at(0),
@@ -190,7 +193,7 @@ it.layer(layerTest)("ThreadSearch", (it) => {
         for (const beforeRowid of [undefined, 500]) {
           const plan = yield* sql<{
             readonly detail: string;
-          }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, projectIds: null, excludedThreadIds: "[]", ...(beforeRowid === undefined ? {} : { beforeRowid }) })}`;
+          }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { owner: null, match, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, projectIds: null, excludedThreadIds: "[]", ...(beforeRowid === undefined ? {} : { beforeRowid }) })}`;
           assert.isFalse(
             plan.some((row) => row.detail.includes("TEMP B-TREE")),
             plan.map((row) => row.detail).join("\n"),
@@ -249,7 +252,7 @@ it.layer(layerTest)("ThreadSearch", (it) => {
         message(both, "both-assistant", "assistant", "needle from the answer", { minute: 3 }),
         message(both, "both-user-old", "user", "older needle question", { minute: 1 }),
         message(both, "both-user-new", "user", "newer needle question", { minute: 2 }),
-        thread(assistantOnly, project),
+        thread(assistantOnly, project, { owner: "paired-user:alice" }),
         message(assistantOnly, "assistant-only", "assistant", "needle in an answer"),
         message(assistantOnly, "assistant-streaming", "user", "needle still typing", {
           streaming: true,
@@ -276,6 +279,18 @@ it.layer(layerTest)("ThreadSearch", (it) => {
       );
       assert.lengthOf((yield* search.search({ query: "needle", limit: 1 })).matches, 1);
       assert.deepEqual((yield* search.search({ query: "ne%le" })).matches, []);
+      const forAlice = Effect.provideService(ThreadOwner.Current, "paired-user:alice");
+      const results = yield* search.search({ query: "needle", limit: 1 }).pipe(forAlice);
+      assert.deepEqual(
+        results.matches.map((match) => match.threadId),
+        [assistantOnly],
+      );
+      const shell = yield* projections.getShellSnapshot().pipe(forAlice);
+      assert.deepEqual(
+        shell.threads.map((entry) => entry.id),
+        [assistantOnly],
+      );
+      assert.deepEqual(shell.archivedThreads, []);
     }),
   );
 

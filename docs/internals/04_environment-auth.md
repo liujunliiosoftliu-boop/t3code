@@ -7,6 +7,15 @@ model.
 
 ## Scoped sessions and delegation
 
+The desktop host can bind several pairing grants to one case-sensitive user ID.
+The grant subject carries that identity through redemption and renewal. A paired
+client may delegate only its own identity. Unbound remote sessions have a private
+history per session. Existing threads belong to the local host.
+
+The server records ownership on the creation event so projection rebuilds and
+background work preserve it. Client requests must scope both snapshots and live
+events. Internal workers need to process threads for every owner.
+
 - **Narrowing only.** Pairing delegates a set of scopes. Exchanging a bootstrap credential can
   narrow a grant, never widen it. Client labels and device metadata have no authorization role.
 - **`access:write` hands out what the session holds and revokes anything.** Every route that

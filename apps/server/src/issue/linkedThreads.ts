@@ -8,6 +8,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as ThreadOwner from "../auth/ThreadOwner.ts";
 
 const decodeLinkedThreads = Schema.decodeUnknownEffect(IssueLinkedThreadsResult);
 
@@ -15,6 +16,7 @@ const decodeLinkedThreads = Schema.decodeUnknownEffect(IssueLinkedThreadsResult)
 export const listLinkedIssueThreads = Effect.fn("listLinkedIssueThreads")(
   function* (key: ThreadIssueKey) {
     const sql = yield* SqlClient.SqlClient;
+    const owner = yield* ThreadOwner.Current;
     // The CASE stops SQLite hoisting the side-chat check out of the link loop,
     // where it would re-parse every thread's payload, not just matching ones.
     const rows = yield* sql<{
@@ -40,6 +42,7 @@ export const listLinkedIssueThreads = Effect.fn("listLinkedIssueThreads")(
       FROM orchestration_v2_projection_threads AS t
       JOIN json_each(t.payload_json, '$.issues') AS link
       WHERE t.deleted_at IS NULL
+        AND (${owner} IS NULL OR t.owner_user_id = ${owner})
         AND CASE WHEN json_extract(link.value, '$.key') = ${key.key.trim()}
           THEN json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
           ELSE 0

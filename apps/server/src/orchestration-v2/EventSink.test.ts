@@ -15,6 +15,8 @@ import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 
 import * as Sqlite from "../persistence/Sqlite.ts";
+import * as ThreadOwner from "../auth/ThreadOwner.ts";
+import * as Stream from "effect/Stream";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import { planProjectCommand } from "./ProjectCommands.ts";
@@ -63,17 +65,28 @@ it.effect("rejects a planned fork whose source was deleted before it committed",
       snoozedAt: null,
       lastVisitedAt: null,
     };
-    yield* sink.write({
-      events: [
-        {
-          id: EventId.make("source-created"),
-          type: "thread.created",
-          threadId: sourceId,
-          occurredAt: now,
-          payload: source,
-        },
-      ],
-    });
+    yield* sink
+      .write({
+        events: [
+          {
+            id: EventId.make("source-created"),
+            type: "thread.created",
+            threadId: sourceId,
+            occurredAt: now,
+            payload: source,
+          },
+        ],
+      })
+      .pipe(Effect.provideService(ThreadOwner.Current, "paired-user:alice"));
+    const store = yield* EventStore.EventStoreV2;
+    const stored = yield* Stream.runCollect(store.read({ threadId: sourceId }));
+    const creation = stored[0]?.event;
+    assert.equal(creation?.type === "thread.created" && creation.ownerUserId, "paired-user:alice");
+    const readAs = (owner: string) =>
+      projections.getThreadShell(sourceId).pipe(Effect.provideService(ThreadOwner.Current, owner));
+    assert.isNull(yield* readAs("local"));
+    assert.isNull(yield* readAs("paired-user:bob"));
+    assert.equal((yield* readAs("paired-user:alice"))?.id, sourceId);
     const plannedFork = {
       commandId: CommandId.make("fork"),
       commandType: "thread.fork",

@@ -48,9 +48,10 @@ import * as Stream from "effect/Stream";
 import { m } from "../i18n/messages";
 import { projectFaviconCache } from "../assets/projectFaviconCache";
 import { browserThreadTriageOutboxStore } from "./threadTriageOutboxStore";
+import { browserCacheSession } from "../environments/primary/auth";
 
 const DATABASE_NAME = "t3code:connection-runtime";
-const DATABASE_VERSION = 5;
+const DATABASE_VERSION = 6;
 const CATALOG_STORE_NAME = "catalog";
 const SHELL_STORE_NAME = "shell";
 const THREAD_STORE_NAME = "thread";
@@ -180,6 +181,12 @@ const openDatabase = Effect.fn("web.connectionStorage.openDatabase")(function* (
     try {
       const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
       request.addEventListener("upgradeneeded", () => {
+        // Pre-ownership caches may contain threads from every client of the host.
+        for (const store of [SHELL_STORE_NAME, THREAD_STORE_NAME, QUERY_STORE_NAME]) {
+          if (request.result.objectStoreNames.contains(store)) {
+            request.transaction?.objectStore(store).clear();
+          }
+        }
         if (!request.result.objectStoreNames.contains(CATALOG_STORE_NAME)) {
           request.result.createObjectStore(CATALOG_STORE_NAME);
         }
@@ -501,12 +508,16 @@ function removeDatabaseValuesInRange(
   );
 }
 
+function sessionCacheKey(environmentId: EnvironmentId) {
+  return browserCacheSession ? `${environmentId}:${browserCacheSession}` : environmentId;
+}
+
 function threadCacheKey(environmentId: EnvironmentId, threadId: ThreadId) {
-  return `${environmentId}:${threadId}`;
+  return `${sessionCacheKey(environmentId)}:${threadId}`;
 }
 
 function queryCacheKey(environmentId: EnvironmentId, key: string) {
-  return `${environmentId}:v1:${key}`;
+  return `${sessionCacheKey(environmentId)}:v1:${key}`;
 }
 
 function queryBatchKey(environmentId: EnvironmentId) {
@@ -925,7 +936,7 @@ export const layer = Layer.effectContext(
     });
     const cacheStore = Persistence.EnvironmentCacheStore.of({
       loadShell: Effect.fn("Persistence.EnvironmentCacheStore.loadShell")(function (environmentId) {
-        return readDatabaseValue(database, SHELL_STORE_NAME, environmentId).pipe(
+        return readDatabaseValue(database, SHELL_STORE_NAME, sessionCacheKey(environmentId)).pipe(
           Effect.tap(() => Effect.promise(() => projectFaviconCache.hydrate())),
           Effect.flatMap((raw) => {
             if (typeof raw !== "string") {
@@ -944,7 +955,7 @@ export const layer = Layer.effectContext(
                     : Option.none(),
                 ),
               ),
-              removeDatabaseValue(database, SHELL_STORE_NAME, environmentId),
+              removeDatabaseValue(database, SHELL_STORE_NAME, sessionCacheKey(environmentId)),
             );
           }),
           Effect.mapError((cause) => persistenceError("load-shell", cause)),
@@ -958,7 +969,12 @@ export const layer = Layer.effectContext(
             snapshot,
             ...(origin === undefined ? {} : { origin }),
           }).pipe(Effect.mapError((cause) => persistenceError("save-shell", cause)));
-          yield* writeDatabaseValue(database, SHELL_STORE_NAME, environmentId, encoded);
+          yield* writeDatabaseValue(
+            database,
+            SHELL_STORE_NAME,
+            sessionCacheKey(environmentId),
+            encoded,
+          );
         },
         Effect.mapError((cause) =>
           cause._tag === "ConnectionPersistenceError"
@@ -1140,7 +1156,7 @@ export const layer = Layer.effectContext(
         return Effect.all(
           [
             Effect.promise(() => projectFaviconCache.clearEnvironment(environmentId)),
-            removeDatabaseValue(database, SHELL_STORE_NAME, environmentId),
+            removeDatabaseValue(database, SHELL_STORE_NAME, sessionCacheKey(environmentId)),
             removeDatabaseValuesInRange(
               database,
               THREAD_STORE_NAME,

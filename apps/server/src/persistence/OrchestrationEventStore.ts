@@ -207,6 +207,9 @@ const parseJson = (json: string) => {
 
 function metadataForV2Event(event: OrchestrationV2DomainEvent): Record<string, unknown> {
   return {
+    ...(event.type === "thread.created" && event.ownerUserId !== undefined
+      ? { ownerUserId: event.ownerUserId }
+      : {}),
     ...(event.runId === undefined ? {} : { runId: event.runId }),
     ...(event.nodeId === undefined ? {} : { nodeId: event.nodeId }),
     ...(event.driver === undefined ? {} : { driver: event.driver }),
@@ -229,6 +232,7 @@ const rowToV2StoredEvent = Effect.fnUntraced(function* (row: ApplicationEventRow
     type: row.event_type,
     occurredAt: row.occurred_at,
     payload,
+    ...(values.ownerUserId === undefined ? {} : { ownerUserId: values.ownerUserId }),
     ...(values.runId === undefined ? {} : { runId: values.runId }),
     ...(values.nodeId === undefined ? {} : { nodeId: values.nodeId }),
     ...(values.driver === undefined ? {} : { driver: values.driver }),

@@ -273,7 +273,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         const other = makeDpopKey();
         const pair = (proofKeyThumbprint?: string) =>
           serverAuth
-            .issuePairingCredential({ scopes: ["orchestration:read"] })
+            .issuePairingCredential({ scopes: ["orchestration:read"], userId: "张三" })
             .pipe(
               Effect.flatMap((pairing) =>
                 serverAuth.exchangeBootstrapCredentialForAccessToken(
@@ -297,6 +297,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
 
         const paired = yield* pair(key.thumbprint);
         expect(paired.expires_in).toBe(60 * 60);
+        expect((yield* sessions.verify(paired.access_token)).subject).toBe("paired-user:张三");
         const { sessionId } = yield* sessions.verify(paired.access_token);
         const pairedAt = (yield* DateTime.now).epochMilliseconds;
         // Listed for the whole renewal window, so an idle device can still be revoked.

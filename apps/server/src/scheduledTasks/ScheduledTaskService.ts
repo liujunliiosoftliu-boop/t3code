@@ -51,6 +51,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadOwner from "../auth/ThreadOwner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -578,7 +579,7 @@ export const layer = Layer.effect(
       Effect.asVoid,
     );
 
-    const selectAllRows = () =>
+    const selectAllRows = (owner: string | null = null) =>
       sql<ScheduledTaskRow>`
       SELECT
         task_id,
@@ -605,13 +606,14 @@ export const layer = Layer.effect(
         webhook_token,
         webhook_secret
       FROM scheduled_tasks
+      WHERE thread_id IS NULL OR ${owner} IS NULL OR owner_user_id = ${owner}
       -- Not updated_at: toggles, runs and edits rewrite it, and clients render
       -- this order as-is, so rows would move under the pointer.
       ORDER BY created_at DESC, task_id ASC
     `.pipe(NodeSqliteClient.readOnly);
 
     const listRows = Effect.fn("ScheduledTaskService.listRows")(function* () {
-      const rows = yield* selectAllRows();
+      const rows = yield* selectAllRows(yield* ThreadOwner.Current);
       const origin = yield* readWebhookOrigin;
       return yield* Effect.forEach(
         rows,
@@ -621,7 +623,8 @@ export const layer = Layer.effect(
     });
 
     const getRows = (id: ScheduledTaskId) =>
-      sql<ScheduledTaskRow>`
+      Effect.flatMap(ThreadOwner.Current, (owner) =>
+        sql<ScheduledTaskRow>`
       SELECT
         task_id,
         title,
@@ -647,8 +650,9 @@ export const layer = Layer.effect(
         webhook_token,
         webhook_secret
       FROM scheduled_tasks
-      WHERE task_id = ${id}
-    `.pipe(NodeSqliteClient.readOnly);
+      WHERE task_id = ${id} AND (thread_id IS NULL OR ${owner} IS NULL OR owner_user_id = ${owner})
+    `.pipe(NodeSqliteClient.readOnly),
+      );
 
     const findTask = Effect.fn("ScheduledTaskService.findTask")(function* (id: ScheduledTaskId) {
       const rows = yield* getRows(id).pipe(
@@ -690,6 +694,7 @@ export const layer = Layer.effect(
     // Check existence in the write so edits cannot undo concurrent deletion.
     const saveTask = (
       task: ScheduledTask,
+      owner: string,
       requireExisting: boolean,
       /** The schedule this save read, when it left the schedule unchanged. */
       keptSchedule: ScheduledTask["schedule"] | null,
@@ -704,6 +709,7 @@ export const layer = Layer.effect(
       sql<{ task_id: string }>`
         INSERT INTO scheduled_tasks (
           task_id,
+          owner_user_id,
           title,
           prompt,
           enabled,
@@ -729,6 +735,7 @@ export const layer = Layer.effect(
         )
         SELECT
           ${task.id},
+          ${owner},
           ${task.title},
           ${task.prompt},
           ${task.enabled ? 1 : 0},
@@ -755,6 +762,8 @@ export const layer = Layer.effect(
            OR EXISTS (SELECT 1 FROM scheduled_tasks WHERE task_id = ${task.id})
         ON CONFLICT (task_id)
         DO UPDATE SET
+          owner_user_id = CASE WHEN excluded.thread_id IS NULL THEN scheduled_tasks.owner_user_id
+            ELSE excluded.owner_user_id END,
           title = excluded.title,
           prompt = excluded.prompt,
           enabled = excluded.enabled,
@@ -795,6 +804,7 @@ export const layer = Layer.effect(
             WHEN ${webhook.secretChanged ? 1 : 0} = 1 THEN excluded.webhook_secret
             ELSE scheduled_tasks.webhook_secret
           END
+        WHERE scheduled_tasks.thread_id IS NULL OR scheduled_tasks.owner_user_id = excluded.owner_user_id
         RETURNING task_id
       `.pipe(
         Effect.mapError((cause) =>
@@ -1208,6 +1218,14 @@ export const layer = Layer.effect(
         const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
         const prompt = webhook?.prompt ?? active.prompt;
         const threadMode = scheduledTaskThreadMode(active);
+        const [creator] = yield* sql<{ owner_user_id: string }>`
+          SELECT owner_user_id FROM scheduled_tasks WHERE task_id = ${active.id}
+        `.pipe(
+          Effect.mapError((cause) =>
+            taskError("Could not load task owner.", { taskId: active.id, cause }),
+          ),
+        );
+        if (!creator) return yield* taskError("Schedule task not found.", { taskId: active.id });
 
         // A bound thread can move to another project (No project to a project) while
         // this fires. Follow it; one move needs at most two retries. Same ids replay safely.
@@ -1272,6 +1290,7 @@ export const layer = Layer.effect(
                     }),
                   ),
                   Effect.map((launched) => launched.threadId),
+                  Effect.provideService(ThreadOwner.Current, creator.owner_user_id),
                   Effect.tap((threadId) =>
                     threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
                   ),
@@ -1281,6 +1300,7 @@ export const layer = Layer.effect(
                 // The stored selection only seeds fresh threads. A bound run
                 // follows the thread's current provider, so it passes none.
                 sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
+                  Effect.provideService(ThreadOwner.Current, creator.owner_user_id),
                   Effect.as(ThreadId.make(active.threadId)),
                 ),
               );
@@ -1821,6 +1841,7 @@ export const layer = Layer.effect(
       };
       yield* saveTask(
         task,
+        (yield* ThreadOwner.Current) ?? "local",
         input.requireExisting === true,
         scheduleUnchanged ? existingTask.schedule : null,
         threadId === null && input.unbindThread === true ? (existingTask?.threadId ?? null) : null,
@@ -1912,7 +1933,8 @@ export const layer = Layer.effect(
       );
 
     const deleteTask: ScheduledTaskService["Service"]["delete"] = (input) =>
-      deleteRow(input.id).pipe(
+      loadTask(input.id).pipe(
+        Effect.andThen(deleteRow(input.id)),
         Effect.andThen(forgetWebhookTask(input.id)),
         Effect.andThen(notifyChanged),
         Effect.as({ id: input.id }),

@@ -148,6 +148,7 @@ const rolledBackRun = Schema.decodeSync(OrchestrationV2Run)({
 const serveOrchestrationHttp = (
   allowed: () => boolean,
   getThreadSnapshot?: ThreadManagementService.ThreadManagementServiceShape["getThreadSnapshot"],
+  subject = () => "desktop-bootstrap",
 ) =>
   Effect.gen(function* () {
     const runtime = ProviderReplayHarness.layerWithRegistry(
@@ -192,7 +193,7 @@ const serveOrchestrationHttp = (
             effect.pipe(
               Effect.provideService(EnvironmentAuthenticatedPrincipal, {
                 sessionId: AuthSessionId.make("test-session"),
-                subject: "test",
+                subject: subject(),
                 method: "bearer-access-token",
                 scopes: new Set<AuthEnvironmentScope>(allowed() ? ["orchestration:read"] : []),
               }),
@@ -223,7 +224,12 @@ const serveOrchestrationHttp = (
 it.effect("exports full history with size, scope, and missing-thread checks", () =>
   Effect.gen(function* () {
     let allowed = true;
-    const { services, eventSink, handler } = yield* serveOrchestrationHttp(() => allowed);
+    let subject = "paired-user:alice";
+    const { services, eventSink, handler } = yield* serveOrchestrationHttp(
+      () => allowed,
+      undefined,
+      () => subject,
+    );
     const read = (threadId: ThreadId) =>
       Effect.promise(() =>
         handler(
@@ -233,6 +239,8 @@ it.effect("exports full history with size, scope, and missing-thread checks", ()
         ),
       );
 
+    expect((yield* read(thread.id)).status).toBe(404);
+    subject = "desktop-bootstrap";
     const readTranscriptError = Context.get(
       services,
       ThreadManagementService.ThreadManagementService,

@@ -151,6 +151,23 @@ it.effect("sets the selected browser session cookies through the HTTP route", ()
           expect(environmentBSession.status).toBe(200);
           expect(await environmentBSession.json()).toMatchObject({ authenticated: true });
 
+          const memberGrant = await environmentA.handler(
+            postJson("/api/auth/pairing-token", { userId: "alice" }, { cookie: devCookieHeader }),
+            requestContext,
+          );
+          expect(memberGrant.status).toBe(200);
+          const memberLogin = await environmentA.handler(
+            postJson("/api/auth/browser-session", {
+              credential: ((await memberGrant.json()) as { credential: string }).credential,
+            }),
+            requestContext,
+          );
+          const memberCookie = memberLogin.headers.getSetCookie()[0]!.split(";", 1)[0]!;
+          const forbidden = await environmentA.handler(
+            postJson("/api/auth/pairing-token", { userId: "bob" }, { cookie: memberCookie }),
+            requestContext,
+          );
+          expect(forbidden.status).toBe(403);
           const pairingResponse = await environmentA.handler(
             postJson(
               "/api/auth/pairing-token",

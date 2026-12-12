@@ -18,6 +18,7 @@ import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as ThreadOwner from "../auth/ThreadOwner.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -408,6 +409,18 @@ const layerBase: Layer.Layer<
         });
       });
 
+    const ownCreation = Effect.fn("EventSink.ownCreation")(function* (
+      event: Extract<OrchestrationV2DomainEvent, { type: "thread.created" }>,
+    ) {
+      const parent = event.payload.lineage.parentThreadId;
+      const owner = yield* ThreadOwner.Current;
+      const inherited = parent === null ? undefined : yield* ThreadOwner.lookup(sql, parent);
+      if (owner !== null && inherited !== undefined && owner !== inherited) {
+        return yield* new EventSinkWriteError({ eventCount: 1 });
+      }
+      return { ...event, ownerUserId: inherited ?? owner ?? "local" };
+    });
+
     const normalizeEvents = (
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
       moveTurnItemToEnd?: OrchestrationV2TurnItem["id"],
@@ -422,15 +435,17 @@ const layerBase: Layer.Layer<
       return Effect.forEach(
         events,
         (event): Effect.Effect<OrchestrationV2DomainEvent, unknown> =>
-          event.type === "turn-item.updated"
-            ? turnItemPositions
-                .normalize(
-                  event.payload,
-                  event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
-                  event.payload.id === moveTurnItemToEnd,
-                )
-                .pipe(Effect.map((payload) => ({ ...event, payload })))
-            : Effect.succeed(event),
+          event.type === "thread.created"
+            ? ownCreation(event)
+            : event.type === "turn-item.updated"
+              ? turnItemPositions
+                  .normalize(
+                    event.payload,
+                    event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
+                    event.payload.id === moveTurnItemToEnd,
+                  )
+                  .pipe(Effect.map((payload) => ({ ...event, payload })))
+              : Effect.succeed(event),
         { concurrency: 1 },
       );
     };

@@ -20,6 +20,8 @@ import {
   EnvironmentScopeRequiredError,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
+  canAssignPairingUser,
+  pairedUserId,
   mcpClientScopes,
 } from "@t3tools/contracts";
 import type { AuthEnvironmentScope, DpopFailureReason } from "@t3tools/contracts";
@@ -27,6 +29,7 @@ import { parseOAuthScope } from "@t3tools/shared/oauthScope";
 import { causeErrorTag } from "@t3tools/shared/observability";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as ThreadOwner from "./ThreadOwner.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -276,6 +279,7 @@ export const layerAuthenticatedAuth = Layer.effect(
         );
         const endTime = yield* Clock.currentTimeNanos;
         const handler = httpEffect.pipe(
+          Effect.provideService(ThreadOwner.Current, ThreadOwner.forSession(session)),
           Effect.provideService(EnvironmentAuthenticatedPrincipal, {
             ...session,
             scopes: new Set(session.scopes),
@@ -527,8 +531,22 @@ export const layer = HttpApiBuilder.group(
             if (bindToSessionKey && !session.proofKeyThumbprint) {
               return yield* failEnvironmentInvalidRequest("session_key_required");
             }
+            const input = args.payload;
+            const ownUserId = pairedUserId(session.subject);
+            if (
+              input.purpose !== "peer-link" &&
+              input.userId !== undefined &&
+              (input.access ||
+                (!canAssignPairingUser(session.subject) && input.userId !== ownUserId))
+            ) {
+              return yield* new EnvironmentHttpForbiddenError({
+                message: "Cannot assign this pairing user.",
+              });
+            }
             return yield* serverAuth.issuePairingCredential(
-              args.payload,
+              input.purpose !== "peer-link" && !input.access && ownUserId
+                ? { ...input, userId: ownUserId }
+                : input,
               bindToSessionKey ? session.proofKeyThumbprint : undefined,
             );
           },

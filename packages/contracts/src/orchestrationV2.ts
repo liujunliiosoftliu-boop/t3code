@@ -2382,6 +2382,7 @@ export const OrchestrationV2DomainEvent = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2EventBase.fields,
     type: Schema.Literal("thread.created"),
+    ownerUserId: Schema.optionalKey(Schema.String),
     payload: OrchestrationV2AppThread,
   }),
   Schema.Struct({
@@ -3499,6 +3500,7 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2JsonEventBaseFields,
     type: Schema.Literal("thread.created"),
+    ownerUserId: Schema.optionalKey(Schema.String),
     payload: OrchestrationV2AppThreadJson,
   }),
   Schema.Struct({

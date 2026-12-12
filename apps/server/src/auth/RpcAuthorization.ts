@@ -37,6 +37,8 @@ import {
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Layer from "effect/Layer";
+import type * as SqlClient from "effect/sql/SqlClient";
+import * as ThreadOwner from "./ThreadOwner.ts";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import { isProviderSignOutPrompt } from "../orchestration-v2/CommandPolicy.ts";
 
@@ -384,14 +386,68 @@ const requiredScopesForRpcCall = (
 export const layer = (
   scopes: ReadonlyArray<AuthEnvironmentScope>,
   onAuthorized?: (method: string, payload: unknown) => Effect.Effect<void>,
+  identity?: { readonly owner: string; readonly sql: SqlClient.SqlClient },
 ) =>
   Layer.succeed(RpcScopeAuthorization)((effect, { rpc, payload }) => {
     const requiredScopes = requiredScopesForRpcCall(rpc._tag, payload);
     const requiredScope = requiredScopes.find((scope) => !scopes.includes(scope));
     if (requiredScope !== undefined) return Effect.fail(rpcAuthorizationError(requiredScope));
-    return onAuthorized === undefined
-      ? effect
-      : Effect.tap(effect, () => onAuthorized(rpc._tag, payload));
+    const authorized =
+      onAuthorized === undefined
+        ? effect
+        : Effect.tap(effect, () => onAuthorized(rpc._tag, payload));
+    if (!identity) return authorized;
+    const { sql, owner } = identity;
+    const method = rpc._tag;
+    const denied = new EnvironmentAuthorizationError({
+      message: "Thread not found.",
+      requiredScope: AuthOrchestrationReadScope,
+    });
+    const guard = Effect.gen(function* () {
+      if (
+        method === WS_METHODS.agentSessionsScan ||
+        method === WS_METHODS.agentSessionsImport ||
+        method === WS_METHODS.serverListAcpRegistrySessions ||
+        method === WS_METHODS.serverImportAcpRegistrySession
+      ) {
+        if (owner !== "local") return yield* denied;
+      }
+      // Terminal and forge review thread IDs don't identify local conversations.
+      if (
+        method.startsWith("terminal.") ||
+        method.startsWith("pullRequests.") ||
+        method.startsWith("peerLinks.") ||
+        method === ORCHESTRATION_V2_WS_METHODS.getThreadTitles ||
+        method === ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata
+      )
+        return;
+      const ids = ThreadOwner.referencedThreads(payload);
+      if (ids.length === 0) return;
+      const visible = yield* ThreadOwner.visible(sql, ids).pipe(Effect.mapError(() => denied));
+      for (const id of ids) {
+        if (visible.has(id)) continue;
+        const creating =
+          typeof payload === "object" &&
+          payload !== null &&
+          (("threadId" in payload &&
+            id === payload.threadId &&
+            (method === ORCHESTRATION_V2_WS_METHODS.launchThread ||
+              ("type" in payload && payload.type === "thread.create"))) ||
+            ("targetThreadId" in payload &&
+              id === payload.targetThreadId &&
+              "type" in payload &&
+              payload.type === "thread.fork"));
+        if (
+          !creating ||
+          (yield* ThreadOwner.lookup(sql, id).pipe(Effect.mapError(() => denied))) !== undefined
+        )
+          return yield* denied;
+      }
+    });
+    return guard.pipe(
+      Effect.andThen(authorized),
+      Effect.provideService(ThreadOwner.Current, owner),
+    );
   });
 
 /** Retrying can install or restart tools even though ordinary listing is readable. */

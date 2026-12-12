@@ -12,6 +12,9 @@ import {
   AuthFilesystemReadScope,
   AuthRelayConfigureScope,
   AuthStandardClientScopes,
+  PairingUserId,
+  pairedUserId,
+  canAssignPairingUser,
   AuthTerminalOperateScope,
   AuthTerminalReadScope,
   type AuthEnvironmentScope,
@@ -20,6 +23,7 @@ import {
   type AdvertisedEndpoint,
   type EnvironmentId,
 } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -268,6 +272,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
   const expiresAbsolute = formatAccessTimestamp(pairingLink.expiresAt, timestampFormat);
 
   const primaryLabel = pairingLink.label ?? gt`Pairing link`;
+  const userId = pairedUserId(pairingLink.subject);
   const selectedQrOption = selectQrEndpointOption(
     endpointCopyOptions,
     qrEndpointId,
@@ -288,7 +293,10 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
               tooltipText={gt`Link created at ${{ time: formatAccessTimestamp(pairingLink.createdAt, timestampFormat) }}`}
               dotClassName="bg-warning"
             />
-            <h3 className="text-sm font-medium text-foreground">{primaryLabel}</h3>
+            <h3 className="truncate text-sm font-medium text-foreground">
+              {primaryLabel}
+              {userId && <span className="text-muted-foreground"> · {userId}</span>}
+            </h3>
           </div>
           <p className="text-xs text-muted-foreground">
             <SharedTooltipTrigger render={<span />} label={expiresAbsolute}>
@@ -522,6 +530,7 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
       ? gt`Last connected at ${{ time: formatAccessTimestamp(lastConnectedAt, timestampFormat) }}`
       : gt`Not connected yet.`;
   const deviceInfoBits = [
+    pairedUserId(clientSession.subject) ?? null,
     clientSession.client.deviceType !== "unknown"
       ? clientSession.client.deviceType[0]?.toUpperCase() + clientSession.client.deviceType.slice(1)
       : null,
@@ -578,6 +587,8 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
   );
 });
 
+const isPairingUserId = Schema.is(PairingUserId);
+
 type AuthorizedClientsHeaderActionProps = {
   environmentId: EnvironmentId;
   onPairingLinkCreated: (result: AuthPairingCredentialResult) => void;
@@ -608,6 +619,14 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
   const [dialogOpen, setDialogOpen] = useState(false);
   const pairingDialogSessionRef = useRef(0);
   const [pairingLabel, setPairingLabel] = useState("");
+  const [userId, setUserId] = useState("");
+  const userListId = useId();
+  const currentSubject = clientSessions?.find((session) => session.current)?.subject;
+  const canAssign = currentSubject !== undefined && canAssignPairingUser(currentSubject);
+  const knownUsers = new Set(
+    clientSessions?.flatMap((session) => pairedUserId(session.subject) ?? []),
+  );
+  const validUser = currentSubject !== undefined && (!canAssign || isPairingUserId(userId.trim()));
   const [pairingScopes, setPairingScopes] = useState<ReadonlyArray<AuthGrantScope>>([
     ...AuthStandardClientScopes,
   ]);
@@ -621,6 +640,7 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
     if (!open) {
       pairingDialogSessionRef.current += 1;
       setPairingLabel("");
+      setUserId("");
       setPairingScopes(
         AuthStandardClientScopes.filter((scope) => delegatableScopes.includes(scope)),
       );
@@ -629,6 +649,7 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
 
   const handleCreatePairingLink = async () => {
     if (
+      !validUser ||
       selectedScopes.length === 0 ||
       !readEnvironmentScope(environmentId, AuthAccessWriteScope) ||
       !selectedScopes.every((scope) => readEnvironmentScope(environmentId, scope))
@@ -639,7 +660,11 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
     const trimmedLabel = pairingLabel.trim();
     const result = await createPairingCredential({
       environmentId,
-      input: { ...(trimmedLabel ? { label: trimmedLabel } : {}), scopes: selectedScopes },
+      input: {
+        ...(canAssign ? { userId: userId.trim() } : {}),
+        ...(trimmedLabel ? { label: trimmedLabel } : {}),
+        scopes: selectedScopes,
+      },
     });
     if (result._tag === "Success") {
       onPairingLinkCreated(result.value);
@@ -716,6 +741,34 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
+            {canAssign && (
+              <label className="block">
+                <span className="mb-1.5 block text-xs font-medium text-foreground">
+                  <T>Pairing user ID</T>
+                </span>
+                <Input
+                  autoFocus
+                  list={userListId}
+                  maxLength={64}
+                  autoComplete="off"
+                  value={userId}
+                  onChange={(event) => setUserId(event.target.value)}
+                  aria-invalid={userId.length > 0 && !validUser}
+                  disabled={isCreatingPairingLink}
+                />
+                <datalist id={userListId}>
+                  {[...knownUsers].map((id) => (
+                    <option key={id} value={id} />
+                  ))}
+                </datalist>
+                <span className="mt-1 block text-xs text-muted-foreground">
+                  <T>
+                    Use the same ID to share threads across devices. Use letters, numbers, dots,
+                    underscores or hyphens.
+                  </T>
+                </span>
+              </label>
+            )}
             <label className="block">
               <span className="mb-1.5 block text-xs font-medium text-foreground">
                 <T>Client label (optional)</T>
@@ -725,7 +778,7 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
                 onChange={(event) => setPairingLabel(event.target.value)}
                 placeholder={gt`e.g. Living room iPad`}
                 disabled={isCreatingPairingLink}
-                autoFocus
+                autoFocus={!canAssign}
                 onKeyDown={(event) => {
                   if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
                   if (event.keyCode === 229) return;
@@ -833,7 +886,7 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
               <T>Cancel</T>
             </Button>
             <Button
-              disabled={isCreatingPairingLink || selectedScopes.length === 0}
+              disabled={isCreatingPairingLink || !validUser || selectedScopes.length === 0}
               onClick={() => void handleCreatePairingLink()}
             >
               {isCreatingPairingLink ? gt`Creating…` : gt`Create link`}

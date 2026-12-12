@@ -18,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as ThreadOwner from "../auth/ThreadOwner.ts";
 
 const decodeLinkedThreads = Schema.decodeUnknownEffect(PullRequestLinkedThreadsResult);
 
@@ -25,6 +26,7 @@ export const listLinkedPullRequestThreads = Effect.fn("listLinkedPullRequestThre
   function* (input: ThreadPullRequestKey) {
     const key = normalizeThreadPullRequestKey(input);
     const sql = yield* SqlClient.SqlClient;
+    const owner = yield* ThreadOwner.Current;
     const rows = yield* sql<{
       id: string;
       projectId: string;
@@ -48,6 +50,7 @@ export const listLinkedPullRequestThreads = Effect.fn("listLinkedPullRequestThre
       FROM orchestration_v2_projection_threads AS t
       JOIN json_each(t.payload_json, '$.pullRequests') AS link
       WHERE t.deleted_at IS NULL
+        AND (${owner} IS NULL OR t.owner_user_id = ${owner})
         AND (CASE WHEN json_valid(t.payload_json)
              THEN json_type(t.payload_json, '$.pullRequests[0]')
              END) IS NOT NULL

@@ -105,6 +105,7 @@ import {
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as ThreadOwner from "../auth/ThreadOwner.ts";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -2889,6 +2890,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               yield* sql`
               INSERT INTO orchestration_v2_projection_threads (
                 thread_id,
+                owner_user_id,
                 project_id,
                 title,
                 default_provider,
@@ -2904,6 +2906,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               )
               VALUES (
                 ${event.payload.id},
+                ${event.type === "thread.created" ? (event.ownerUserId ?? "local") : "local"},
                 ${event.payload.projectId},
                 ${event.payload.title},
                 ${event.payload.providerInstanceId},
@@ -4670,10 +4673,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         fields?: ReadonlyArray<ProjectionRecordField>,
         filter?: ProjectionRecordFilter,
       ) {
+        const owner = yield* ThreadOwner.Current;
         const threadRows = yield* sql<PayloadRow>`
           SELECT payload_json
           FROM orchestration_v2_projection_threads
           WHERE thread_id = ${threadId}
+            AND (${owner} IS NULL OR owner_user_id = ${owner})
           LIMIT 1
         `;
         const threadRow = threadRows[0];
@@ -7212,8 +7217,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const requireThread = Effect.fn("ProjectionStore.requireThread")(function* (
       threadId: ThreadId,
     ) {
+      const owner = yield* ThreadOwner.Current;
       const rows = yield* sql<{ readonly thread_id: string }>`
-        SELECT thread_id FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId} LIMIT 1
+        SELECT thread_id FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+          AND (${owner} IS NULL OR owner_user_id = ${owner}) LIMIT 1
       `;
       if (rows.length === 0) return yield* new ProjectionStoreThreadNotFoundError({ threadId });
     });
@@ -10475,7 +10482,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         readonly includeDeleted?: boolean;
       } = {},
     ) =>
-      sql<ShellThreadRow>`
+      Effect.flatMap(
+        ThreadOwner.Current,
+        (owner) => sql<ShellThreadRow>`
             SELECT
               t.thread_id,
               t.payload_json,
@@ -10668,44 +10677,46 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 candidate.ordinal DESC, candidate.run_id DESC
               LIMIT 1
             ) AND blocked.status = 'failed'
-            WHERE ${includeDeleted ? sql`1 = 1` : sql`t.deleted_at IS NULL`}${
-              listedOnly
-                ? sql` AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+            WHERE ${owner === null ? sql`1` : sql`t.owner_user_id = ${owner}`}
+              AND ${includeDeleted ? sql`1 = 1` : sql`t.deleted_at IS NULL`}${
+                listedOnly
+                  ? sql` AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
                     AND json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1`
-                : sql``
-            }${threadId === undefined ? sql`` : sql` AND t.thread_id = ${threadId}`}${
-              projectId === undefined ? sql`` : sql` AND t.project_id = ${projectId}`
-            }${
-              location === "active"
-                ? sql` AND t.archived_at IS NULL`
-                : location === "archive"
-                  ? sql` AND t.archived_at IS NOT NULL`
                   : sql``
-            }${
-              unsettledOnly
-                ? sql` AND json_extract(t.payload_json, '$.settledAt') IS NULL AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'`
-                : sql``
-            }${
-              familyOf === undefined
-                ? sql``
-                : sql` AND CASE WHEN json_valid(t.payload_json)
+              }${threadId === undefined ? sql`` : sql` AND t.thread_id = ${threadId}`}${
+                projectId === undefined ? sql`` : sql` AND t.project_id = ${projectId}`
+              }${
+                location === "active"
+                  ? sql` AND t.archived_at IS NULL`
+                  : location === "archive"
+                    ? sql` AND t.archived_at IS NOT NULL`
+                    : sql``
+              }${
+                unsettledOnly
+                  ? sql` AND json_extract(t.payload_json, '$.settledAt') IS NULL AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'`
+                  : sql``
+              }${
+                familyOf === undefined
+                  ? sql``
+                  : sql` AND CASE WHEN json_valid(t.payload_json)
                     THEN json_extract(t.payload_json, '$.lineage.rootThreadId') END = (
                     SELECT json_extract(member.payload_json, '$.lineage.rootThreadId')
                     FROM orchestration_v2_projection_threads member
                     WHERE member.thread_id = ${familyOf}
                   )`
-            }${
-              worktreePath === undefined
-                ? sql``
-                : // Matches orchestration_v2_projection_threads_worktree_path_key_idx, so this never
-                  // scans. SQLite lower() folds only ASCII: Windows paths differing only in the case
-                  // of another letter are not found. readShellSnapshotRows keeps the exact comparison.
-                  sql` AND CASE WHEN json_valid(t.payload_json)
+              }${
+                worktreePath === undefined
+                  ? sql``
+                  : // Matches orchestration_v2_projection_threads_worktree_path_key_idx, so this never
+                    // scans. SQLite lower() folds only ASCII: Windows paths differing only in the case
+                    // of another letter are not found. readShellSnapshotRows keeps the exact comparison.
+                    sql` AND CASE WHEN json_valid(t.payload_json)
                     THEN lower(rtrim(replace(trim(json_extract(t.payload_json, '$.worktreePath')), '\\', '/'), '/'))
                   END = lower(rtrim(replace(trim(${worktreePath}), '\\', '/'), '/'))`
-            }${threadIds === undefined ? sql`` : sql` AND t.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))`}
+              }${threadIds === undefined ? sql`` : sql` AND t.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))`}
             ORDER BY t.updated_at ASC, t.thread_id ASC
-          `;
+          `,
+      );
 
     const selectShellRunRows = (threadIds?: ReadonlyArray<ThreadId>) =>
       threadIds === undefined
@@ -11845,12 +11856,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     const listActiveSubagentThreadIds = Effect.fn("ProjectionStore.listActiveSubagentThreadIds")(
       function* () {
+        const owner = yield* ThreadOwner.Current;
         const rows = yield* sql<{ readonly thread_id: string }>`
         SELECT thread_id
         FROM orchestration_v2_projection_threads t
         WHERE deleted_at IS NULL
           AND archived_at IS NULL
           AND ${indexedField("$.lineage.relationshipToParent")} = 'subagent'
+          AND (${owner} IS NULL OR t.owner_user_id = ${owner})
         -- This order lets SQLite read the relationship from the active shell index without parsing each payload.
         ORDER BY updated_at
       `;
@@ -11875,6 +11888,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     }, Effect.mapError(shellSnapshotReadError));
 
     const listActiveShellIndex = Effect.fn("ProjectionStore.listActiveShellIndex")(function* () {
+      const owner = yield* ThreadOwner.Current;
       const rows = yield* sql<{
         readonly thread_id: string;
         readonly project_id: string;
@@ -11923,6 +11937,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         FROM orchestration_v2_projection_threads t
         WHERE t.deleted_at IS NULL
           AND t.archived_at IS NULL
+          AND ${owner === null ? sql`1` : sql`t.owner_user_id = ${owner}`}
         ORDER BY t.updated_at ASC, t.thread_id ASC
       `;
       return rows.map((row): ActiveShellIndexEntry => ({
@@ -11954,6 +11969,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const listActiveThreads = Effect.fn("ProjectionStore.listActiveThreads")(function* (
       projectId?: ProjectId,
     ) {
+      const owner = yield* ThreadOwner.Current;
       const rows = yield* sql<{
         readonly thread_id: string;
         readonly project_id: string;
@@ -11989,6 +12005,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           json_extract(t.payload_json, '$.snoozedUntil') AS snoozed_until
         FROM orchestration_v2_projection_threads t
         WHERE t.deleted_at IS NULL
+          AND ${owner === null ? sql`1` : sql`t.owner_user_id = ${owner}`}
           AND t.archived_at IS NULL${projectId === undefined ? sql`` : sql` AND t.project_id = ${projectId}`}
       `;
       return rows.map((row): ActiveThreadListEntry => ({
@@ -12022,6 +12039,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       threadIds: ReadonlyArray<ThreadId>,
     ) {
       if (threadIds.length === 0) return {};
+      const owner = yield* ThreadOwner.Current;
       const rows = yield* sql<{
         readonly thread_id: ThreadId;
         readonly title: string;
@@ -12030,6 +12048,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         SELECT thread_id, title, project_id
         FROM orchestration_v2_projection_threads
         WHERE deleted_at IS NULL AND thread_id IN ${sql.in(threadIds)}
+          AND (${owner} IS NULL OR owner_user_id = ${owner})
       `;
       return Object.fromEntries(
         rows.map((row) => [row.thread_id, { title: row.title, projectId: row.project_id }]),
@@ -12040,10 +12059,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       threadIds: ReadonlyArray<ThreadId>,
     ) {
       if (threadIds.length === 0) return {};
+      const owner = yield* ThreadOwner.Current;
       const rows = yield* sql<{ readonly thread_id: ThreadId; readonly title: string }>`
         SELECT thread_id, title
         FROM orchestration_v2_projection_threads
         WHERE deleted_at IS NULL AND thread_id IN ${sql.in(threadIds)}
+          AND (${owner} IS NULL OR owner_user_id = ${owner})
       `;
       return Object.fromEntries(rows.map((row) => [row.thread_id, row.title]));
     }, Effect.mapError(shellSnapshotReadError));
@@ -12063,12 +12084,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const listOlderSettledThreads: ProjectionStoreV2Shape["listOlderSettledThreads"] = Effect.fn(
       "ProjectionStore.listOlderSettledThreads",
     )(function* ({ before, projectIds, limit }) {
+      const owner = yield* ThreadOwner.Current;
       // ISO strings in one format, so string order is time order.
       const older = sql`
         SELECT t.thread_id, t.project_id,
           json_extract(t.payload_json, '$.settledAt') AS settled_at
         FROM orchestration_v2_projection_threads t
         WHERE t.deleted_at IS NULL
+          AND ${owner === null ? sql`1` : sql`t.owner_user_id = ${owner}`}
           AND t.archived_at IS NULL
           AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
           AND json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1

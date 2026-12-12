@@ -511,6 +511,21 @@ export const AuthRevokeConnectDeviceResult = Schema.Struct({
 });
 export type AuthRevokeConnectDeviceResult = typeof AuthRevokeConnectDeviceResult.Type;
 
+export const PairingUserId = TrimmedNonEmptyString.check(
+  Schema.isPattern(/^[\p{L}\p{N}_.-]{1,64}$/u),
+);
+
+export const pairedUserPrefix = "paired-user:";
+export const pairedUserId = (subject: string) =>
+  subject.startsWith(pairedUserPrefix) ? subject.slice(pairedUserPrefix.length) : undefined;
+
+export const canAssignPairingUser = (subject: string) =>
+  subject === "desktop-bootstrap" ||
+  subject === "administrative-bootstrap" ||
+  subject === "reusable-dev-token" ||
+  subject === "reusable-dev-token-child" ||
+  subject === "cli-issued-session";
+
 const pairingCredentialFields = {
   label: Schema.optionalKey(TrimmedNonEmptyString),
   scopes: Schema.optionalKey(AuthGrantScopes),
@@ -519,6 +534,7 @@ const pairingCredentialFields = {
 export const AuthCreatePairingCredentialInput = Schema.Union([
   Schema.Struct({
     ...pairingCredentialFields,
+    userId: Schema.optionalKey(PairingUserId),
     access: Schema.optionalKey(AuthMcpClientAccess),
     purpose: Schema.optionalKey(Schema.Undefined),
     /**

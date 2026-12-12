@@ -99,6 +99,7 @@ export class PlatformEnvironmentRemovalError extends Schema.TaggedError<Platform
 
 interface RegistrationOptions {
   readonly knownAddressOnly?: boolean;
+  readonly pairing?: boolean;
   readonly sshTunnelClaim?: string;
   readonly adopt?: number;
   readonly directPairing?: { readonly generation: number; readonly routeId: string };
@@ -654,6 +655,11 @@ export const make = Effect.gen(function* () {
             yield* forgetRoutingTrust(environmentId, "register-connection");
           }
           entry = entryWithLabel(next.entry, reported);
+        }
+        // A replacement code may belong to a different user of the same server.
+        if (previous !== undefined && (options?.pairing || options?.directPairing)) {
+          yield* closeServiceScope(environmentId);
+          yield* cache.clear(environmentId);
         }
         yield* registrations.register(
           registration,
